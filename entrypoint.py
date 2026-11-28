@@ -73,6 +73,13 @@ manifest = ModuleManifest(
         {"id": "auto_mode", "label": "Use the Auto approval mode",
          "description": "Sessions in Auto run every tool call the deny/ask guardrails do not stop — without a human "
                         "in the loop, so prompt injection (web pages, tool output) acts unchecked."},
+        {"id": "mcp", "label": "Use the MCP server",
+         "description": "Connect an MCP client (an external AI agent) to the plugin's /mcp endpoint and call its read "
+                        "tools. Each tool additionally needs the permission of the API route behind it."},
+        {"id": "mcp_write", "label": "Use the MCP write tools",
+         "description": "Call the MCP tools that change something (service deploy, rollout, plugin upgrade) — an "
+                        "unattended agent then acts on the platform. Also needs the tool group 'write' in the settings "
+                        "and write access to the target (IaC Orchestrator api:write, admin:write)."},
     ],
     roles=[
         {"id": "viewer", "label": "AI Assistant Viewer",
@@ -93,8 +100,19 @@ manifest = ModuleManifest(
         {"id": "admin", "label": "AI Assistant Administrator",
          "permissions": ["plugin:lyndrix.plugin.ai_assistant:api:read", "plugin:lyndrix.plugin.ai_assistant:api:write",
                          "plugin:lyndrix.plugin.ai_assistant:api:admin", "plugin:lyndrix.plugin.ai_assistant:chat",
-                         "plugin:lyndrix.plugin.ai_assistant:agent_vault", "plugin:lyndrix.plugin.ai_assistant:auto_mode"],
-         "auto_map_groups": ["INT_ADMIN"], "description": "Full control: login, runner, workspace, guardrails."},
+                         "plugin:lyndrix.plugin.ai_assistant:agent_vault", "plugin:lyndrix.plugin.ai_assistant:auto_mode",
+                         "plugin:lyndrix.plugin.ai_assistant:mcp"],
+         "auto_map_groups": ["INT_ADMIN"], "description": "Full control: login, runner, workspace, guardrails; MCP read tools."},
+        # MCP roles are meant for the account whose API key an external agent / MCP gateway uses.
+        # They only open the endpoint: what a tool may read or change is decided by that account's
+        # other roles (IaC Orchestrator, monitoring, admin:read, …). mcp_write is in no other role.
+        {"id": "mcp_client", "label": "AI Assistant MCP Client",
+         "permissions": ["plugin:lyndrix.plugin.ai_assistant:api:read", "plugin:lyndrix.plugin.ai_assistant:mcp"],
+         "auto_map_groups": [], "description": "Use the MCP server's read tools."},
+        {"id": "mcp_operator", "label": "AI Assistant MCP Operator",
+         "permissions": ["plugin:lyndrix.plugin.ai_assistant:api:read", "plugin:lyndrix.plugin.ai_assistant:mcp",
+                         "plugin:lyndrix.plugin.ai_assistant:mcp_write"],
+         "auto_map_groups": [], "description": "Like MCP Client, plus the write tools (deploy, rollout, plugin upgrade)."},
     ],
     settings_schema=[
         {"key": "provider", "label": "Provider", "kind": "select", "options": ["claude-code"], "default": "claude-code",
@@ -141,6 +159,11 @@ manifest = ModuleManifest(
         {"key": "max_turns", "label": "Max agent turns per message", "kind": "int", "default": "40", "category": "Guardrails"},
         {"key": "transcript_retention_days", "label": "Keep conversations (days)", "kind": "int", "default": "0",
          "category": "Guardrails", "description": "Conversations without activity for longer are deleted with their transcript (checked every 6 h on the runner host). 0 = keep forever. Token-shaped strings (Claude/Lyndrix/Git/Vault tokens, Bearer values, private keys) are never stored in a transcript."},
+        {"key": "mcp_enabled", "label": "MCP server", "kind": "bool", "default": "false", "category": "MCP server",
+         "description": "Serve Lyndrix as an MCP server (Streamable HTTP) at /api/plugins/lyndrix.plugin.ai_assistant/mcp for external AI agents. Off = the endpoint answers 404. Callers authenticate with a Lyndrix API key (Bearer) and need the permission mcp (role 'AI Assistant MCP Client')."},
+        {"key": "mcp_tool_groups", "label": "MCP tool groups", "kind": "select", "options": ["read", "read,write"],
+         "default": "read", "category": "MCP server",
+         "description": "read = status, plugins, IaC jobs and logs, monitoring, Entity Registry, ITSM. read,write adds service deploy, rollout and plugin upgrade for callers with the permission mcp_write (role 'AI Assistant MCP Operator'); every write tool defaults to a dry run."},
         {"key": "prune_transcripts", "label": "Apply retention now", "kind": "action", "action": "/maintenance/prune",
          "method": "POST", "confirm": True, "danger": True, "category": "Guardrails"},
         {"key": "sync_workspace", "label": "Sync workspace & instructions", "kind": "action",

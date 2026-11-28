@@ -19,6 +19,7 @@ from core.api import ApiIdentity, require_permission
 from ..logic.access import ASSISTANT_USERNAME
 from ..logic.bridge import BridgeError
 from ..logic.service import PERMISSION_MODES, SAFE_MODES, ai_service
+from .mcp import build_mcp_router
 
 PLUGIN_ID = "lyndrix.plugin.ai_assistant"
 PERM_READ = f"plugin:{PLUGIN_ID}:api:read"
@@ -394,5 +395,9 @@ def build_router() -> APIRouter:
             raise HTTPException(status_code=404, detail="Space not allowed or unknown")
         ai_service.log_access(identity.username, f"vault space '{space}'")
         return {"space": space, "values": data}
+
+    # ------------------------------------------------------------------ MCP server (Streamable HTTP)
+
+    router.include_router(build_mcp_router())
 
     return router
