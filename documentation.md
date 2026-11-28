@@ -127,6 +127,17 @@ the Claude credential and the values of the Vault spaces. It follows that:
   with limited scope (≥ 1.12.0) and process isolation per user in the runner (own uid
   and own `CLAUDE_CONFIG_DIR` per user). This is still open.
 
+## MCP server
+
+With `mcp_enabled` (default off) the plugin serves Lyndrix as an MCP server (Streamable HTTP, spec
+2025-06-18) at `POST /api/plugins/lyndrix.plugin.ai_assistant/mcp` for external agents. Callers
+authenticate with a Lyndrix API key (Bearer) and need the right `mcp` (role "AI Assistant MCP
+Client"); the write tools (service deploy, rollout, plugin upgrade) additionally need the tool group
+`write` in `mcp_tool_groups` and the right `mcp_write` (role "AI Assistant MCP Operator"), and every
+one of them defaults to `dry_run: true`. Each tool calls an existing API route with the caller's own
+key, so the route's permissions always apply. Tools, authorization order, protocol details and
+client setup: [docs/mcp.md](docs/mcp.md).
+
 ## Upgrade to 0.4.x
 
 - Grant the right `chat` (role "AI Assistant User", for Auto "Power User") to everyone who should
