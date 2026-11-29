@@ -2,6 +2,31 @@
 
 All notable changes to this plugin are documented here.
 
+## [0.5.0] - 2026-11-29
+New feature, off by default. No runner change — runner image stays 0.2.0.
+
+### Added
+- **MCP server** (Model Context Protocol, Streamable HTTP, spec 2025-06-18) at
+  `POST /api/plugins/lyndrix.plugin.ai_assistant/mcp`, so external agents can use Lyndrix through tools. Off by
+  default (setting `mcp_enabled`). Details: `docs/mcp.md`.
+  - Methods `initialize`, `ping`, `tools/list`, `tools/call`; stateless (no session id, no SSE stream — `GET` and
+    `DELETE` answer 405).
+  - 17 read tools: `lyndrix_ready`, `lyndrix_health`, `lyndrix_cluster`, `lyndrix_plugins`,
+    `lyndrix_plugin_operations`, `lyndrix_ai_plugins`, `lyndrix_plugin_guide`, `iac_jobs`, `iac_job_logs` (tailed,
+    credential-shaped strings redacted), `iac_service_status`, `monitoring_status`, `monitoring_outages`,
+    `registry_resolve`, `registry_entities`, `registry_entity`, `itsm_records`, `itsm_record`.
+  - 3 write tools: `iac_deploy_service`, `iac_rollout`, `lyndrix_plugin_upgrade`. Each takes `dry_run`, which
+    defaults to `true`.
+  - Settings `mcp_enabled` (default off) and `mcp_tool_groups` (`read` | `read,write`, default `read`).
+  - Custom permissions `mcp` and `mcp_write`; roles "AI Assistant MCP Client" and "AI Assistant MCP Operator". The
+    administrator role gains `mcp`; `mcp_write` is only in the operator role.
+
+### Security
+- The MCP endpoint accepts API keys only (Bearer / `X-API-Key`); HTTP Basic and browser sessions are refused.
+- A tool calls the existing API route in process with the caller's own credential: the route's permission checks
+  apply unchanged, the MCP server adds no rights. Tools the caller cannot use are not listed.
+- Tool calls are logged with user, tool and outcome (arguments for write tools).
+
 ## [0.4.1] - 2026-11-16
 First installable release of the 0.4 line: 0.4.0 was tagged, but its runner image 0.2.0 was never published (the image
 CI failed). No runtime code changed; runner image stays 0.2.0.

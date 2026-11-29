@@ -13,6 +13,13 @@ APIs and to let you work in this git workspace.
 - `GET /api/ai/plugins` — the live plugin index (purpose + guide URL per plugin).
 - `GET /api/me/access` — your own effective permissions.
 
+## MCP server (for external agents)
+- `POST /api/plugins/lyndrix.plugin.ai_assistant/mcp` serves Lyndrix as an MCP server (Streamable HTTP) when the
+  operator switched on `mcp_enabled`; it is for agents outside the runner. Inside the runner keep using the REST API
+  with `$LYNDRIX_API_KEY` — the MCP tools are views on the same routes and add no rights.
+- Callers need the permission `mcp` (write tools: `mcp_write` plus the tool group `write`); write tools default to
+  `dry_run: true`. Do not ask for these permissions for your own account and do not change the two settings yourself.
+
 ## Guardrails
 - Tool approvals are decided by the operator's policy (allow / ask / deny rules, permission mode);
   an "ask" shows up as an approval card in the chat — wait for it, never work around a deny.

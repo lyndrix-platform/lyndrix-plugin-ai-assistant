@@ -15,6 +15,11 @@ plugins from their manifests, and its own Lyndrix account for API access.
   `bypassPermissions` is admin-only.
 - Guardrails: permission mode (`default` / `acceptEdits` / `plan` / `bypassPermissions`) plus
   allow / ask / deny rules per tool and command pattern.
+- Optional **MCP server** (off by default): `POST /api/plugins/lyndrix.plugin.ai_assistant/mcp`
+  (Streamable HTTP) lets external agents use Lyndrix through tools — status, plugins, IaC jobs
+  and logs, monitoring, Entity Registry, ITSM; write tools (service deploy, rollout, plugin
+  upgrade) are a separate group and permission and default to a dry run. Authentication is a
+  Lyndrix API key; a tool can never do more than that key can over REST. See [docs/mcp.md](docs/mcp.md).
 
 German operator documentation: [documentation.md](documentation.md). Runner image:
 [runner/README.md](runner/README.md). Requires Lyndrix core ≥ 1.11 (API 1.11: panels,
