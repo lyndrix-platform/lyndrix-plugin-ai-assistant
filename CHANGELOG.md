@@ -2,9 +2,8 @@
 
 All notable changes to this plugin are documented here.
 
-## [Unreleased]
-Proposed version: 0.5.0 (new feature, off by default; no runner change — runner image stays 0.2.0). The manifest
-version is not bumped yet.
+## [0.5.0] - 2026-11-29
+New feature, off by default. No runner change — runner image stays 0.2.0.
 
 ### Added
 - **MCP server** (Model Context Protocol, Streamable HTTP, spec 2025-06-18) at
