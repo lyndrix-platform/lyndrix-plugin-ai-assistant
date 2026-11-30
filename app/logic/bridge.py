@@ -81,6 +81,17 @@ class BridgeClient:
     async def set_permission_mode(self, session_id: str, mode: str) -> dict:
         return await self._call("POST", f"/sessions/{session_id}/permission-mode", json={"permission_mode": mode})
 
+    async def set_mcp(self, session_id: str, mcp: Optional[dict], append_system_prompt: Optional[str] = None) -> dict:
+        """Replace (``None``: remove) the session's Lyndrix MCP link and its instructions."""
+        return await self._call("PUT", f"/sessions/{session_id}/mcp",
+                                json={"mcp": mcp, "append_system_prompt": append_system_prompt})
+
+    async def consume_mcp_grant(self, session_id: str, tool: str, arguments: dict) -> bool:
+        """Whether the user approved exactly this MCP write call in the chat (one use)."""
+        res = await self._call("POST", f"/sessions/{session_id}/mcp/grants/consume",
+                               json={"tool": tool, "arguments": arguments})
+        return bool((res or {}).get("granted"))
+
     async def interrupt(self, session_id: str) -> dict:
         return await self._call("POST", f"/sessions/{session_id}/interrupt")
 

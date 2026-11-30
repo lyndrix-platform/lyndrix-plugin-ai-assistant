@@ -18,14 +18,16 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
-from .claude_provider import Decision, Provider, ProviderSession, SessionSpec, TranslationState, translate, PERMISSION_MODES
+from .claude_provider import (Decision, McpLink, Provider, ProviderSession, SessionSpec, TranslationState, translate,
+                              PERMISSION_MODES)
 from .config import Settings
 from .events import TRUNCATION_MARK, EventLog, summarise_input, utc_now_iso
-from .policy import Policy, fallback_verdict, render_input
+from .policy import MCP_TOOL_PREFIX, Policy, canonical_input, fallback_verdict, mcp_call, render_input
 
 log = logging.getLogger("bridge.sessions")
 
@@ -35,6 +37,9 @@ STATUS_WAITING = "waiting_approval"
 STATUS_CLOSED = "closed"
 
 DECISIONS = ("allow", "deny", "allow_always")
+# How long a human's OK for one Lyndrix MCP write call stays redeemable by the plugin
+# (the CLI sends the call right after the approval; one use).
+MCP_GRANT_TTL_S = 120.0
 
 
 class SessionError(Exception):
@@ -98,6 +103,9 @@ class Session:
     # Cost reported by the current Claude Code process is cumulative for that
     # process; remember the last reading to add only the delta per turn.
     _cost_reported: float = 0.0
+    # Human approvals of Lyndrix MCP write calls, waiting to be redeemed by the plugin:
+    # (tool, canonical input, monotonic deadline). Never filled by a policy decision.
+    mcp_grants: list[tuple[str, str, float]] = field(default_factory=list)
 
     def touch(self) -> None:
         self.last_activity = utc_now_iso()
@@ -131,6 +139,8 @@ class Session:
             "policy": self.policy.to_dict(),
             "pending_approvals": sorted(self.pending),
             "last_seq": self.events.last_seq,
+            # never the token
+            "mcp": self.spec.mcp.public() if self.spec.mcp else {"enabled": False},
         }
 
     def account_cost(self, reported: float | None) -> None:
@@ -263,6 +273,48 @@ class SessionManager:
         session.emit("mode_changed", {"permission_mode": mode})
         log.info("permission mode changed", extra={"ctx": {"session_id": session.session_id, "mode": mode}})
 
+    async def set_mcp(self, session: Session, mcp: McpLink | None, append_system_prompt: str | None = None) -> None:
+        """Replace the session's Lyndrix MCP link (new token, switched on or off) and,
+        with it, the instructions that describe it. The CLI reads both only when it
+        starts, so the live process is dropped; the next turn resumes the conversation
+        in a fresh one. Refused while a turn runs."""
+        if session.status == STATUS_CLOSED:
+            raise SessionClosed(session.session_id)
+        if session.turn_task is not None and not session.turn_task.done():
+            raise TurnInProgress(session.session_id)
+        changes: dict[str, Any] = {"mcp": mcp}
+        if append_system_prompt is not None:
+            changes["append_system_prompt"] = append_system_prompt
+        session.spec = SessionSpec(**{**session.spec.__dict__, **changes})
+        session.mcp_grants.clear()
+        await self._drop_provider_session(session)
+        session.touch()
+        log.info("mcp link changed", extra={"ctx": {"session_id": session.session_id, "enabled": mcp is not None}})
+
+    def turn_active(self, session: Session) -> bool:
+        return session.status in (STATUS_RUNNING, STATUS_WAITING)
+
+    def consume_mcp_grant(self, session: Session, tool: str, arguments: Any) -> bool:
+        """Redeem the human approval of exactly this Lyndrix MCP write call (one use).
+        The plugin asks before it executes a write tool for a session token: a call
+        nobody approved in the chat — sent with a token read out of the CLI, or after a
+        forged permission answer — finds nothing here."""
+        now = time.monotonic()
+        session.mcp_grants = [g for g in session.mcp_grants if g[2] > now]
+        if not self.turn_active(session):
+            return False
+        wanted = (tool, canonical_input(arguments))
+        for grant in session.mcp_grants:
+            if grant[:2] == wanted:
+                session.mcp_grants.remove(grant)
+                log.info("mcp write grant redeemed", extra={"ctx": {"session_id": session.session_id, "tool": tool}})
+                return True
+        return False
+
+    def _mcp_kind(self, session: Session, tool_name: str, tool_input: Any) -> str | None:
+        mcp = session.spec.mcp
+        return mcp_call(tool_name, tool_input, mcp.write_tools) if mcp is not None else None
+
     async def interrupt(self, session: Session) -> None:
         if session.turn_task is None or session.turn_task.done() or session.provider_session is None:
             raise NoTurnRunning(session.session_id)
@@ -308,6 +360,9 @@ class SessionManager:
             return "deny", "Blocked by the session's guardrails"
         if verdict == "ask":
             return "ask", "A guardrail requires an approval for this call"
+        if self._mcp_kind(session, tool_name, tool_input) == "confirm":
+            # also where the CLI would not ask (bypassPermissions, allowed_tools)
+            return "ask", "A Lyndrix write tool without dry_run needs the user's approval"
         return None, None
 
     async def _approve(
@@ -316,7 +371,16 @@ class SessionManager:
         """Provider callback: policy first, then ask the human over SSE."""
         verdict = session.policy.evaluate(tool_name, tool_input)
         source = "policy"
-        if verdict is None:
+        mcp_kind = self._mcp_kind(session, tool_name, tool_input)
+        if mcp_kind == "confirm":
+            # A real change through the Lyndrix MCP server: only a deny rule beats the
+            # human. No allow rule, no mode (auto, bypassPermissions) answers for them.
+            if verdict != "deny":
+                verdict, source = "ask", "lyndrix_mcp_write"
+        elif verdict is None and mcp_kind == "read":
+            # Read tools are views with the user's own permissions; ask/deny rules above still win.
+            verdict, source = "allow", "lyndrix_mcp_read"
+        elif verdict is None:
             verdict = fallback_verdict(session.spec.permission_mode, tool_name)
             source = "permission_mode"
         if verdict == "allow":
@@ -376,7 +440,12 @@ class SessionManager:
             if session.policy.enforced(tool_name, decision.updated_input) == "deny":
                 log.info("edited input denied by guardrail", extra={"ctx": {"session_id": session.session_id, "tool": tool_name}})
                 decision = Decision("deny", message="Blocked by the session's guardrails (edited input)")
-        if decision.decision == "allow_always":
+        if mcp_kind == "confirm" and decision.decision in ("allow", "allow_always"):
+            final_input = decision.updated_input if decision.updated_input is not None else tool_input
+            session.mcp_grants.append(
+                (tool_name[len(MCP_TOOL_PREFIX):], canonical_input(final_input), time.monotonic() + MCP_GRANT_TTL_S)
+            )
+        elif decision.decision == "allow_always":
             session.policy.allow_exact(tool_name, tool_input)
         session.emit(
             "permission_resolved",

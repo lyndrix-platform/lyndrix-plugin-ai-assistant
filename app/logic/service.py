@@ -25,11 +25,14 @@ from .access import (
     ensure_assistant_user,
     issue_api_key,
     parse_vault_spaces,
+    purge_delegation_keys,
     read_vault_space,
     revoke_assistant_keys,
 )
 from .bridge import BridgeClient, BridgeError
 from .instructions import collect_plugin_index, render_instructions
+from .mcp import session_token
+from .mcp.catalog import build_catalog
 from .redact import redact, redact_obj
 from .runner import RunnerConfig, RunnerManager
 from .workspace import WorkspaceManager
@@ -49,7 +52,7 @@ SAFE_MODES = ("default", "acceptEdits", "plan")
 # The runner image this plugin release is tested with: runner/VERSION, which the image
 # CI publishes as :<VERSION> (tests keep both equal). Pinned instead of :latest — every
 # recreate used to pull whatever was pushed last, with all secrets in its env (AI-08).
-RUNNER_VERSION = "0.2.0"
+RUNNER_VERSION = "0.3.0"
 IMAGE_REPO = "ghcr.io/lyndrix-platform/lyndrix-ai-runner"
 DEFAULT_IMAGE = f"{IMAGE_REPO}:{RUNNER_VERSION}"
 # The old manifest default; a stored copy of it means "the default", not "follow latest".
@@ -81,6 +84,8 @@ class AiAssistantService:
         self._health_cache: tuple[float, dict] | None = None
         self.is_runner_host = False      # set by the lease: this instance drives the container
         self._last_prune = 0.0
+        self._mcp_key: Optional[bytes] = None    # signing key of the MCP session tokens (derived, in memory only)
+        self._own_api_url: Optional[str] = None  # http://<this container>:8081, resolved once
 
     # ------------------------------------------------------------------ wiring
 
@@ -148,6 +153,11 @@ class AiAssistantService:
                     log.error(f"Table bootstrap failed — {exc}")
             await asyncio.to_thread(self.reload_settings)
             await self.sync_workspace()
+            if self._tables_ready:
+                try:    # delegation keys a crashed MCP request left behind
+                    await asyncio.to_thread(purge_delegation_keys)
+                except Exception as exc:  # noqa: BLE001
+                    log.warning(f"Could not sweep leftover MCP delegation keys — {exc}")
         if self.is_runner_host:
             # The agent's API key only exists once the DB is up — (re)apply the env now.
             await self.ensure_runner()
@@ -161,6 +171,7 @@ class AiAssistantService:
             branch=str(self.setting("workspace_branch", "main")),
             token=self.setting("workspace_git_token"),
             extra_instructions=self.setting("extra_instructions"),
+            lyndrix_mcp=self.runner_mcp_enabled(),
         )
         return result
 
@@ -169,12 +180,84 @@ class AiAssistantService:
         index from the registry, operator notes). Sent to the CLI as
         ``append_system_prompt``; never read back from the agent-writable workspace,
         where any session could rewrite CLAUDE.md for everybody (AI-04)."""
-        return render_instructions(collect_plugin_index(), self.setting("extra_instructions"))
+        return render_instructions(collect_plugin_index(), self.setting("extra_instructions"),
+                                   lyndrix_mcp=self.runner_mcp_enabled())
 
     async def refresh_instructions(self) -> dict:
         if self.workspace is None:
             return {"ok": False}
-        return await asyncio.to_thread(self.workspace.regenerate_instructions, self.setting("extra_instructions"))
+        return await asyncio.to_thread(self.workspace.regenerate_instructions, self.setting("extra_instructions"),
+                                       self.runner_mcp_enabled())
+
+    # ------------------------------------------------------------------ the agent's own MCP link
+
+    def runner_mcp_enabled(self) -> bool:
+        """Whether the assistant's own Claude Code gets the Lyndrix MCP server: the
+        server must be on at all (``mcp_enabled``) and the link opted into
+        (``runner_use_lyndrix_mcp``, default off — it changes whose permissions the
+        agent acts with, from the bot account to the chatting user)."""
+        return self._truthy(self.setting("mcp_enabled", False)) and self._truthy(self.setting("runner_use_lyndrix_mcp", False))
+
+    async def _mcp_signing_key(self) -> bytes:
+        if self._mcp_key is None:
+            self._mcp_key = session_token.derive_key(await self._bridge_token())
+        return self._mcp_key
+
+    async def mcp_session_of(self, token: Optional[str]) -> Optional[str]:
+        """The chat session id a presented session token is valid for, else ``None``."""
+        if not token or not token.startswith(session_token.PREFIX):
+            return None
+        return session_token.verify(await self._mcp_signing_key(), token)
+
+    async def _agent_api_url(self) -> str:
+        """How the runner reaches this instance (setting ``agent_api_url``, else the
+        core container's name on the Docker network the runner shares)."""
+        url = str(self.setting("agent_api_url") or "").strip()
+        if not url:
+            if self._own_api_url is None:       # one `docker inspect`, not one per session
+                import socket
+
+                name = await asyncio.to_thread(self.runner.own_container_name) if self.runner else None  # type: ignore[union-attr]
+                self._own_api_url = f"http://{name or socket.gethostname()}:8081"
+            url = self._own_api_url
+        return url.rstrip("/")
+
+    async def mcp_link(self, session_id: str) -> Optional[dict]:
+        """The ``mcp`` part of a bridge session: URL of this plugin's session endpoint, a
+        fresh token for exactly this chat session and the names of the write tools.
+        ``None`` while the link is off. The token is returned to the bridge only —
+        never logged, never stored."""
+        if not self.runner_mcp_enabled():
+            return None
+        token, expires_at = session_token.mint(await self._mcp_signing_key(), session_id)
+        return {
+            "url": f"{await self._agent_api_url()}/api/plugins/{PLUGIN_ID}/mcp/session",
+            "token": token,
+            "expires_at": expires_at,
+            "write_tools": sorted(tool.name for tool in build_catalog() if not tool.read_only),
+        }
+
+    async def _sync_mcp_link(self, session_id: str, live: dict) -> None:
+        """Before a turn: make the live bridge session match the settings — link switched
+        on or off since the session was opened, or its token about to expire. The bridge
+        then restarts that session's CLI with the next turn (the conversation resumes)."""
+        current = (live or {}).get("mcp")
+        if not isinstance(current, dict):
+            return      # the session answers without the field: nothing to align
+        if (live or {}).get("status") in ("running", "waiting_approval"):
+            return      # the CLI cannot be restarted under a running turn (e.g. a mode switch mid-turn)
+        wanted = self.runner_mcp_enabled()
+        has = bool(current.get("enabled"))
+        fresh = int(current.get("expires_at") or 0) - time.time() > session_token.REFRESH_MARGIN_S
+        if wanted == has and (not wanted or fresh):
+            return
+        try:
+            await self.bridge().set_mcp(session_id, await self.mcp_link(session_id), self.instructions_text())
+        except BridgeError as exc:
+            if exc.status != 409:
+                raise
+            return      # a turn started meanwhile: the next message aligns it
+        log.info(f"Session {session_id[:8]}: MCP link {'renewed' if wanted and has else 'switched on' if wanted else 'switched off'}.")
 
     # ------------------------------------------------------------------ runner
 
@@ -195,6 +278,7 @@ class AiAssistantService:
                     await asyncio.to_thread(set_secret, "bridge_token", token)
                 except Exception as exc:  # noqa: BLE001
                     log.warning(f"Could not persist the bridge token in Vault — {exc}")
+        self._mcp_key = session_token.derive_key(str(token))    # follows the secret it is derived from
         return str(token)
 
     async def runner_config(self) -> RunnerConfig:
@@ -246,13 +330,7 @@ class AiAssistantService:
         except Exception as exc:  # noqa: BLE001
             log.warning(f"Assistant account/API key not available — {exc}")
             return {}
-        url = str(self.setting("agent_api_url") or "").strip()
-        if not url:
-            import socket
-
-            name = await asyncio.to_thread(self.runner.own_container_name) if self.runner else None  # type: ignore[union-attr]
-            url = f"http://{name or socket.gethostname()}:8081"
-        return {"LYNDRIX_API_URL": url, "LYNDRIX_API_KEY": str(key)}
+        return {"LYNDRIX_API_URL": await self._agent_api_url(), "LYNDRIX_API_KEY": str(key)}
 
     @staticmethod
     def _truthy(value: Any) -> bool:
@@ -465,6 +543,7 @@ class AiAssistantService:
             # teardown budget (15 s) — the revocation must not sit behind it (D-AI-5).
             try:
                 await asyncio.to_thread(revoke_assistant_keys)
+                await asyncio.to_thread(purge_delegation_keys, 0)
             except Exception as exc:  # noqa: BLE001 — never fail the teardown
                 log.warning(f"Could not revoke the assistant's API keys — {exc}")
         if self.runner is not None:
@@ -600,8 +679,14 @@ class AiAssistantService:
         max_turns = self._max_turns()
         if max_turns:
             payload["max_turns"] = max_turns
+        if self.runner_mcp_enabled():
+            # The token names the session, so the id is ours to choose (the bridge takes it).
+            payload["session_id"] = uuid.uuid4().hex
+            payload["mcp"] = await self.mcp_link(payload["session_id"])
         created = await self.bridge().create_session(payload)
         sid = str(created.get("session_id") or uuid.uuid4())
+        if payload.get("mcp") and sid != payload["session_id"]:
+            raise BridgeError(502, "the runner did not open the session under the requested id")
         now = _utcnow()
 
         def _insert():
@@ -678,6 +763,9 @@ class AiAssistantService:
             max_turns = self._max_turns()
             if max_turns:
                 payload["max_turns"] = max_turns
+            link = await self.mcp_link(session_id)
+            if link:
+                payload["mcp"] = link
             await bridge.create_session(payload)
             self._seqs.pop(session_id, None)
             log.info(f"Recreated bridge session {session_id[:8]} (resume={'yes' if payload['resume'] else 'no'})")
@@ -685,6 +773,7 @@ class AiAssistantService:
         live_mode = (live or {}).get("permission_mode")
         if live_mode and live_mode not in allowed:
             await self._downgrade_mode(session_id, str(live_mode), live=True)
+        await self._sync_mcp_link(session_id, live or {})
         if session_id not in self._seqs:
             self._seqs[session_id] = int((live or {}).get("last_seq") or 0)
 

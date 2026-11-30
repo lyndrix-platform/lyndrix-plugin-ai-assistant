@@ -16,6 +16,7 @@ REDACTED = "[redacted]"
 _PATTERNS = (
     re.compile(r"sk-ant-[A-Za-z0-9_\-]{16,}"),                        # Anthropic API keys / OAuth tokens
     re.compile(r"\blyk_[A-Za-z0-9_\-]{16,}"),                          # Lyndrix API keys and sessions
+    re.compile(r"\blxmcp_[A-Za-z0-9_.\-]{16,}"),                      # MCP session tokens of the runner
     re.compile(r"\bglpat-[A-Za-z0-9_\-]{16,}"),                        # GitLab personal access tokens
     re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}"),                       # GitHub tokens
     re.compile(r"\bhv[sb]\.[A-Za-z0-9_\-]{20,}"),                      # Vault tokens

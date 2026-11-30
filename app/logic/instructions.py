@@ -4,7 +4,9 @@ Claude Code reads ``CLAUDE.md`` in the working directory. We generate it from
 three layers so the assistant always knows where it is and what it may touch:
 
 1. the Lyndrix base instructions (this file — what Lyndrix is, how plugins and
-   the API fit together, house rules),
+   the API fit together, house rules) — plus, only while the assistant's own
+   Lyndrix MCP server is linked into the session (settings ``mcp_enabled`` and
+   ``runner_use_lyndrix_mcp``), a short section that makes its tools the first choice,
 2. a generated **index** of the installed plugins (id, version, purpose and the
    URL of the plugin's full guide) — the plugin stays the single source of truth:
    the assistant fetches a guide from the running plugin when it needs it and
@@ -87,6 +89,27 @@ text anywhere else. The live index (same data as below, always current):
 `GET $LYNDRIX_API_URL""" + INDEX_URL + """`.
 """
 
+# Only rendered while the session really has the server (never a promise of tools that
+# are not there). Kept short: the tool descriptions and the server's own instructions
+# carry the detail.
+MCP_INSTRUCTIONS = """## Lyndrix MCP tools — use these first
+This session has the MCP server `lyndrix`: tools named `mcp__lyndrix__<tool>` (status,
+plugins, IaC jobs and logs, monitoring, Entity Registry, ITSM; service deploy, rollout
+and plugin upgrade where the operator enabled them).
+- **Prefer a `mcp__lyndrix__*` tool over `curl`** whenever one covers the task: typed
+  arguments, compact results, dry run and approval built in. Use the REST API only as a
+  fallback for routes that have no tool.
+- The tools act with the permissions of **the user you are chatting with** — not with
+  your own account (`$LYNDRIX_API_KEY`, which the REST fallback uses and which may see
+  less). A tool that is not listed or answers "missing permission" is not available to
+  this user: say so, do not work around it over REST.
+- Write tools take `dry_run` and it defaults to `true`. Run the dry run, show the user
+  what would happen, then call again with `dry_run: false`: that call always opens an
+  approval card in the chat, in every approval mode. Wait for it; never send such a
+  call over HTTP yourself — without the recorded approval the server refuses it.
+- Read a plugin's guide with `mcp__lyndrix__lyndrix_plugin_guide` instead of `curl`.
+"""
+
 
 def _clean(text: str | None) -> str:
     return " ".join(str(text or "").split())
@@ -110,10 +133,15 @@ def render_plugin_index(entries: Iterable[dict]) -> str:
     return "\n".join(lines) if lines else "_No installed plugin describes itself yet._"
 
 
-def render_instructions(plugin_index: Iterable[dict], extra: str | None = None) -> str:
+def render_instructions(plugin_index: Iterable[dict], extra: str | None = None, *, lyndrix_mcp: bool = False) -> str:
     """The full instruction text (base + plugin index + operator notes). Pure: built
-    from the core's own data, never read back from the agent-writable workspace."""
+    from the core's own data, never read back from the agent-writable workspace.
+
+    ``lyndrix_mcp``: the session has the plugin's own MCP server — adds the section
+    that makes its tools the first choice. Off → not a word about them."""
     parts = [BASE_INSTRUCTIONS.rstrip("\n"), "", render_plugin_index(plugin_index)]
+    if lyndrix_mcp:
+        parts.append("\n" + MCP_INSTRUCTIONS.rstrip("\n"))
     if extra and extra.strip():
         parts.append("\n## Operator notes\n\n" + extra.strip())
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
@@ -121,7 +149,8 @@ def render_instructions(plugin_index: Iterable[dict], extra: str | None = None) 
     return "\n".join(parts)
 
 
-def write_instructions(workspace: Path, plugin_index: Iterable[dict], extra: str | None = None) -> dict:
+def write_instructions(workspace: Path, plugin_index: Iterable[dict], extra: str | None = None, *,
+                       lyndrix_mcp: bool = False) -> dict:
     """Write ``CLAUDE.md`` (base + plugin index + operator notes); returns a summary.
 
     Also prepares ``.lyndrix/cache/`` (git-ignored) for the guides the assistant
@@ -145,7 +174,7 @@ def write_instructions(workspace: Path, plugin_index: Iterable[dict], extra: str
         except OSError as exc:
             log.warning(f"Instructions: {what} not updated — {exc}")
 
-    safe_fs.write_text(workspace, "CLAUDE.md", render_instructions(entries, extra))
+    safe_fs.write_text(workspace, "CLAUDE.md", render_instructions(entries, extra, lyndrix_mcp=lyndrix_mcp))
     listed = [e["id"] for e in entries if e.get("purpose") or e.get("instructions_url")]
     log.info(f"Instructions written: {len(listed)} plugin(s) indexed, extra={'yes' if extra else 'no'}")
     return {"plugins": sorted(listed), "has_extra": bool(extra and extra.strip())}

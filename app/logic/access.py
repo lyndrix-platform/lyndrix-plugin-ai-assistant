@@ -28,6 +28,9 @@ log = get_logger("Plugin:AI:Access")
 ASSISTANT_USERNAME = "ai-assistant"
 ASSISTANT_ROLE = "role:lyndrix.plugin.ai_assistant:agent"
 API_KEY_LABEL = "lyndrix-ai-runner"
+# Label of the keys behind a chat session's MCP calls (see mint_delegation_key).
+DELEGATION_KEY_LABEL = "ai-assistant-mcp-delegation"
+DELEGATION_KEY_MAX_AGE_S = 300
 
 
 def ensure_assistant_user() -> dict:
@@ -111,6 +114,53 @@ def revoke_assistant_keys() -> int:
     if revoked:
         log.info(f"Revoked {revoked} API key(s) of '{ASSISTANT_USERNAME}'.")
     return revoked
+
+
+def mint_delegation_key(username: str) -> tuple[str, int]:
+    """A Lyndrix API key of ``username`` for ONE in-process MCP call; ``(raw, id)``. Blocking.
+
+    The core authorizes every API route from the credential of the request, and it has
+    no way to say "this in-process call is made for user X". So a call the MCP server
+    makes for a chat session carries a key of the session's owner that exists only for
+    that call: created here, used inside this process, deleted by
+    :func:`drop_delegation_key` in the same request. It never leaves the core.
+
+    TODO(agent): replace with a delegated identity for in-process dispatch once
+    ``core.api`` offers one — then no row is written at all.
+    """
+    from core.components.auth.logic.api_key_service import api_key_service
+
+    raw, info = api_key_service.create(username, label=DELEGATION_KEY_LABEL)
+    return raw, int(info.id)
+
+
+def drop_delegation_key(key_id: int, username: str) -> None:
+    """Delete a delegation key (the row, not just a revoke flag). Blocking, never raises."""
+    try:
+        from core.components.auth.logic.api_key_service import api_key_service
+
+        api_key_service.delete(key_id, username)
+    except Exception as exc:  # noqa: BLE001 — the sweep removes what is left behind
+        log.warning(f"Could not delete the MCP delegation key {key_id} of '{username}' — {exc}")
+
+
+def purge_delegation_keys(max_age_s: int = DELEGATION_KEY_MAX_AGE_S) -> int:
+    """Delete delegation keys a crashed request left behind (older than any call can
+    run; ``0`` = all of them, for a disabled plugin). Blocking."""
+    from datetime import datetime, timedelta
+
+    from core.components.auth.logic.api_key_service import api_key_service
+    from core.components.auth.logic.models import UserApiKey
+    from core.components.database.logic.db_service import db_instance
+
+    cutoff = datetime.utcnow() - timedelta(seconds=max_age_s)
+    with db_instance.SessionLocal() as s:
+        rows = s.query(UserApiKey.id, UserApiKey.username).filter(
+            UserApiKey.label == DELEGATION_KEY_LABEL, UserApiKey.created_at <= cutoff).all()
+    removed = sum(1 for key_id, username in rows if api_key_service.delete(int(key_id), str(username)))
+    if removed:
+        log.info(f"Removed {removed} leftover MCP delegation key(s).")
+    return removed
 
 
 def parse_vault_spaces(raw: Optional[str]) -> list[str]:

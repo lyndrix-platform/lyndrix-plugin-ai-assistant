@@ -13,12 +13,21 @@ APIs and to let you work in this git workspace.
 - `GET /api/ai/plugins` — the live plugin index (purpose + guide URL per plugin).
 - `GET /api/me/access` — your own effective permissions.
 
-## MCP server (for external agents)
-- `POST /api/plugins/lyndrix.plugin.ai_assistant/mcp` serves Lyndrix as an MCP server (Streamable HTTP) when the
-  operator switched on `mcp_enabled`; it is for agents outside the runner. Inside the runner keep using the REST API
-  with `$LYNDRIX_API_KEY` — the MCP tools are views on the same routes and add no rights.
-- Callers need the permission `mcp` (write tools: `mcp_write` plus the tool group `write`); write tools default to
-  `dry_run: true`. Do not ask for these permissions for your own account and do not change the two settings yourself.
+## MCP server
+- `POST /api/plugins/lyndrix.plugin.ai_assistant/mcp` serves Lyndrix as an MCP server (Streamable HTTP) for agents
+  outside the runner when the operator switched on `mcp_enabled`. Callers need the permission `mcp` (write tools:
+  `mcp_write` plus the tool group `write`).
+- **Your own session may have the same server linked in** (setting `runner_use_lyndrix_mcp`): then you see tools named
+  `mcp__lyndrix__<tool>`, and your system prompt has the section "Lyndrix MCP tools". If you have them, **prefer them
+  over REST calls**: typed arguments, compact results, dry run and approval built in, far fewer tokens than `curl`
+  plus documentation. Use the REST API only as a fallback for routes without a tool.
+- If you have no `mcp__lyndrix__*` tools, the link is off: use the REST API with `$LYNDRIX_API_KEY` as before. Never
+  connect to `/mcp` or `/mcp/session` over HTTP yourself.
+- The linked tools act with the permissions of the user you are chatting with, not with your own account. A missing
+  tool or a "missing permission" answer means that user may not do it — say so instead of trying REST.
+- Write tools default to `dry_run: true`. `dry_run: false` always opens an approval card in the chat (every approval
+  mode) and the server runs it only with that approval on record.
+- Do not ask for MCP permissions for your own account and do not change the MCP settings yourself.
 
 ## Guardrails
 - Tool approvals are decided by the operator's policy (allow / ask / deny rules, permission mode);

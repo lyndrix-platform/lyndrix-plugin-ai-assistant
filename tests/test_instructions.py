@@ -58,3 +58,49 @@ def test_manifest_version_matches_service_constant():
 
     text = Path(__file__).resolve().parents[1].joinpath("entrypoint.py").read_text(encoding="utf-8")
     assert re.search(r'version="([^"]+)"', text).group(1) == PLUGIN_VERSION
+
+
+# --- the assistant's own Lyndrix MCP server (settings mcp_enabled + runner_use_lyndrix_mcp) ---
+
+def test_the_mcp_section_appears_only_while_the_link_is_on():
+    from ai_plugin.app.logic.instructions import render_instructions
+
+    off = render_instructions(INDEX, "Keep answers short.")
+    assert "mcp__lyndrix__" not in off and "MCP" not in off          # never a promise of tools that are not there
+    on = render_instructions(INDEX, "Keep answers short.", lyndrix_mcp=True)
+    assert on.count("## Lyndrix MCP tools") == 1
+    # after the plugin index, before the operator's notes (which may refine it)
+    assert on.index("## Installed plugins") < on.index("## Lyndrix MCP tools") < on.index("## Operator notes")
+    # everything else is the same text
+    section = on[on.index("## Lyndrix MCP tools"):on.index("## Operator notes")]
+    assert on.replace(section, "").split("<!--")[0].split() == off.split("<!--")[0].split()
+
+
+def test_the_mcp_section_makes_the_tools_the_first_choice_and_rest_the_fallback():
+    from ai_plugin.app.logic.instructions import MCP_INSTRUCTIONS
+
+    text = " ".join(MCP_INSTRUCTIONS.split())
+    assert "Prefer a `mcp__lyndrix__*` tool over `curl`" in text
+    assert "REST API only as a fallback for routes that have no tool" in text
+    assert "permissions of **the user you are chatting with**" in text       # not the bot account
+    assert "`dry_run: false`" in text and "approval card" in text and "never send such a call over HTTP yourself" in text
+    assert len(MCP_INSTRUCTIONS) < 1500                                      # a hint, not a manual
+
+
+def test_the_workspace_file_follows_the_switch(tmp_path: Path):
+    write_instructions(tmp_path, INDEX)
+    assert "mcp__lyndrix__" not in (tmp_path / "CLAUDE.md").read_text(encoding="utf-8")
+    write_instructions(tmp_path, INDEX, lyndrix_mcp=True)
+    assert "## Lyndrix MCP tools" in (tmp_path / "CLAUDE.md").read_text(encoding="utf-8")
+    write_instructions(tmp_path, INDEX, lyndrix_mcp=False)
+    assert "mcp__lyndrix__" not in (tmp_path / "CLAUDE.md").read_text(encoding="utf-8")
+
+
+def test_the_plugins_own_guide_prefers_the_mcp_tools_when_they_are_there():
+    """ai/INSTRUCTIONS.md is served as is (it cannot know the switch), so it says both:
+    with the tools, prefer them; without, REST as before. The old advice to stay on the
+    REST API inside the runner is gone."""
+    guide = " ".join((Path(__file__).resolve().parents[1] / "ai" / "INSTRUCTIONS.md").read_text(encoding="utf-8").split())
+    assert "Inside the runner keep using the REST API" not in guide
+    assert "prefer them over REST calls" in guide and "only as a fallback for routes without a tool" in guide
+    assert "If you have no `mcp__lyndrix__*` tools, the link is off" in guide
