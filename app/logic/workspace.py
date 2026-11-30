@@ -174,7 +174,7 @@ class WorkspaceManager:
     # ------------------------------------------------------------------ sync
 
     def sync(self, *, repo_url: Optional[str], branch: str, token: Optional[str],
-             extra_instructions: Optional[str]) -> dict:
+             extra_instructions: Optional[str], lyndrix_mcp: bool = False) -> dict:
         """Make the repository exist and current, then regenerate the instructions."""
         self.last_error = None
         branch = branch or "main"
@@ -186,7 +186,7 @@ class WorkspaceManager:
                 self._sync_remote(_check_remote_url(repo_url), branch, token)
             elif safe_fs.is_empty_dir(self.repo):
                 self._populate(self._stage_local(branch))
-            summary = write_instructions(self.repo, collect_plugin_index(), extra_instructions)
+            summary = write_instructions(self.repo, collect_plugin_index(), extra_instructions, lyndrix_mcp=lyndrix_mcp)
             self.ensure_agent_access()
             self.scrub_remote_credentials()
             self.last_sync = datetime.now(timezone.utc)
@@ -368,10 +368,10 @@ class WorkspaceManager:
         self._dirty_cache = None
         return True
 
-    def regenerate_instructions(self, extra_instructions: Optional[str]) -> dict:
+    def regenerate_instructions(self, extra_instructions: Optional[str], lyndrix_mcp: bool = False) -> dict:
         if not self.repo.is_dir():
             return {"ok": False, "error": "workspace not initialized"}
-        summary = write_instructions(self.repo, collect_plugin_index(), extra_instructions)
+        summary = write_instructions(self.repo, collect_plugin_index(), extra_instructions, lyndrix_mcp=lyndrix_mcp)
         self.ensure_agent_access()
         return {"ok": True, **summary}
 

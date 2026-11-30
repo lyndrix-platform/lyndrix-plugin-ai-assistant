@@ -2,6 +2,40 @@
 
 All notable changes to this plugin are documented here.
 
+## [Unreleased]
+Needs runner image **0.3.0** (`runner/VERSION`; the plugin pins it and refuses an older bridge).
+
+### Added
+- **The assistant's own chat can use the Lyndrix MCP server** — setting `runner_use_lyndrix_mcp` ("Assistant uses
+  the MCP server"), default **off**, effective only together with `mcp_enabled`. The Claude Code process of a chat
+  session then gets exactly one MCP server, `lyndrix` (`--mcp-config`; `--strict-mcp-config` stays), and its tools
+  act with the permissions of the **chatting user** instead of the bot account. Details: `docs/mcp.md` → *The
+  assistant's own agent*.
+  - New endpoint `POST …/mcp/session` for session tokens (`lxmcp_…`, HMAC-signed, 2 h, bound to one chat session
+    and valid only while one of its turns runs). Mounted without the core's API-key gate; authenticates the token
+    itself and answers 404 unless both settings are on.
+  - Read tools need `chat`; write tools need the tool group `write`, `mcp_write` and — for every call with
+    `dry_run: false` — an approval card in the chat, in every approval mode. The runner bridge records that
+    approval and the server redeems it before the tool changes anything.
+  - Instructions: while the link is on, the generated system prompt (and the workspace `CLAUDE.md`) gets a short
+    section "Lyndrix MCP tools — use these first": prefer `mcp__lyndrix__*` tools, REST only as a fallback for
+    routes without a tool. With the link off the section is absent. `ai/INSTRUCTIONS.md` no longer tells the
+    agent to stay on the REST API inside the runner.
+  - A setting change reaches a running session with its next message (the session's CLI is restarted and resumes).
+- Runner bridge 0.3.0: `mcp` in `POST /sessions`, `PUT /sessions/{id}/mcp`,
+  `POST /sessions/{id}/mcp/grants/consume`, `features` in `/health`, `mcp` in the session summary (never the token).
+
+### Security
+- No API key of the user reaches the runner. The session token is passed to the CLI as an environment variable
+  and referenced as `${LYNDRIX_MCP_SESSION_TOKEN}` in `--mcp-config`: it is in no argv, file, log or transcript
+  (redaction knows `lxmcp_…`; the variable name is a built-in deny rule).
+- For one tool call the endpoint creates an API key of the session's owner, uses it only inside the core process
+  and deletes the row before it answers (label `ai-assistant-mcp-delegation`; leftovers are swept at start and on
+  disable). The core has no delegated identity for in-process calls yet.
+- Known limit, the reason for the default: all chat sessions share one runner container and uid. With the link
+  on, a chat user can reach what another user's *running* session may read through the read tools (and start dry
+  runs as them) — never a real change, which needs that user's recorded approval.
+
 ## [0.5.0] - 2026-11-29
 New feature, off by default. No runner change — runner image stays 0.2.0.
 

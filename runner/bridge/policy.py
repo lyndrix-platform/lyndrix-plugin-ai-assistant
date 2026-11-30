@@ -76,6 +76,34 @@ class PolicyError(ValueError):
     """Raised for a malformed policy (unknown shape or invalid regex)."""
 
 
+MCP_TOOL_PREFIX = "mcp__lyndrix__"
+
+
+def mcp_call(tool_name: str, tool_input: Any, write_tools: Any) -> str | None:
+    """Classify a call of the session's Lyndrix MCP server (``None`` for any other tool).
+
+    * ``"read"``    — a read tool: allowed without asking unless a rule says otherwise;
+    * ``"dry_run"`` — a write tool as a dry run: the session's normal approval flow;
+    * ``"confirm"`` — a write tool that really changes something (``dry_run`` is not
+      literally ``true``; the server's default only applies when the argument is absent,
+      and absent counts as a dry run there and here): a human approves every single
+      call, in every mode — no allow rule, no "allow always", no auto/bypass.
+    """
+    if not tool_name.startswith(MCP_TOOL_PREFIX):
+        return None
+    if tool_name[len(MCP_TOOL_PREFIX):] not in (write_tools or ()):
+        return "read"
+    if not isinstance(tool_input, dict):
+        return "confirm"
+    dry_run = tool_input.get("dry_run")
+    return "dry_run" if dry_run is True or dry_run is None else "confirm"
+
+
+def canonical_input(tool_input: Any) -> str:
+    """Stable text of a tool input — what a confirmation is bound to."""
+    return json.dumps(tool_input if isinstance(tool_input, dict) else {}, sort_keys=True, default=str, ensure_ascii=False)
+
+
 def render_input(tool_name: str, tool_input: Any) -> str:
     """Return the string a policy ``match`` is tested against."""
     if not isinstance(tool_input, dict):
@@ -230,7 +258,8 @@ class Policy:
 
 BUILTIN_DENY: tuple[PolicyRule, ...] = (
     # credential variables by name (the agent's own LYNDRIX_API_KEY stays usable)
-    PolicyRule(tool="Bash", match=r"\b(CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|LYNDRIX_AI_BRIDGE_TOKEN)\b"),
+    PolicyRule(tool="Bash", match=r"\b(CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|LYNDRIX_AI_BRIDGE_TOKEN"
+                                   r"|LYNDRIX_MCP_SESSION_TOKEN)\b"),
     # another process's (or our own) start-up environment
     PolicyRule(tool="Bash", match=r"/proc/\S*environ"),
     # dumping the whole environment: env/printenv (with options or VAR=x only), bare

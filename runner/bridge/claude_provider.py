@@ -58,9 +58,15 @@ log = logging.getLogger("bridge.claude")
 warnings.filterwarnings("ignore", category=CanUseToolShadowedWarning)
 
 PERMISSION_MODES = ("default", "acceptEdits", "bypassPermissions", "plan", "auto")
-# MCP servers only from --mcp-config (we pass none): the shared, agent-writable
-# ~/.claude.json can define per-project MCP servers that would start in every session.
+# MCP servers only from --mcp-config: the shared, agent-writable ~/.claude.json can
+# define per-project MCP servers that would start in every session. The only server
+# the bridge ever passes is the Lyndrix one of the session's own plugin (McpLink).
 STRICT_MCP_FLAG = "--strict-mcp-config"
+MCP_SERVER_NAME = "lyndrix"
+# The session token reaches the CLI in its environment and the --mcp-config header
+# refers to it as ${…}: the CLI expands it, so the token is in no argv (/proc/*/cmdline
+# is world-readable) and in no file. Verified with Claude Code 2.1.332.
+MCP_SESSION_ENV_VAR = "LYNDRIX_MCP_SESSION_TOKEN"
 # "auto" is the bridge's own mode: the CLI runs in "default" (so every call still
 # reaches can_use_tool and the deny/ask rules apply) and the fallback for an
 # unmatched call is "allow". Unlike bypassPermissions it never shadows the policy.
@@ -76,6 +82,23 @@ def sdk_permission_mode(mode: str) -> str:
 # --------------------------------------------------------------------------- #
 
 
+@dataclass(frozen=True)
+class McpLink:
+    """The Lyndrix MCP server of the plugin, for one session.
+
+    ``token`` is the session's own short-lived token (the plugin maps it to the chat
+    user); it is never logged, never part of ``Session.to_dict`` and not in ``repr``.
+    ``write_tools`` are the tools that change something — see ``policy.mcp_call``."""
+
+    url: str
+    token: str = field(repr=False)
+    expires_at: int = 0
+    write_tools: tuple[str, ...] = ()
+
+    def public(self) -> dict[str, Any]:
+        return {"enabled": True, "url": self.url, "expires_at": self.expires_at}
+
+
 @dataclass
 class SessionSpec:
     """What the plugin asked for when it created the session."""
@@ -89,6 +112,7 @@ class SessionSpec:
     append_system_prompt: str | None = None
     resume: str | None = None
     max_turns: int | None = None
+    mcp: McpLink | None = None
 
 
 @dataclass
@@ -347,10 +371,23 @@ def build_options(
     bridge scrubbed its secrets from ``os.environ`` at start-up, so this is the
     only way the CLI gets the Claude credential and the agent's Lyndrix account —
     and the bridge token is in neither (AI-03).
+
+    ``mcp_servers``: empty, or the one Lyndrix server of ``spec.mcp``. Together with
+    ``--strict-mcp-config`` nothing else can ever be loaded.
     """
     system_prompt: dict[str, Any] = {"type": "preset", "preset": "claude_code"}
     if spec.append_system_prompt:
         system_prompt["append"] = spec.append_system_prompt
+    env = settings.cli_env()
+    mcp_servers: dict[str, Any] = {}
+    if spec.mcp is not None:
+        # Exactly one server. The SDK writes this dict as `--mcp-config <json>`.
+        mcp_servers[MCP_SERVER_NAME] = {
+            "type": "http",
+            "url": spec.mcp.url,
+            "headers": {"Authorization": "Bearer ${" + MCP_SESSION_ENV_VAR + "}"},
+        }
+        env[MCP_SESSION_ENV_VAR] = spec.mcp.token
     return ClaudeAgentOptions(
         cwd=spec.cwd,
         permission_mode=sdk_permission_mode(spec.permission_mode),  # type: ignore[arg-type]
@@ -363,7 +400,8 @@ def build_options(
         can_use_tool=can_use_tool,
         include_partial_messages=True,
         cli_path=cli_path,
-        env=settings.cli_env(),
+        env=env,
+        mcp_servers=mcp_servers,
         hooks={"PreToolUse": [HookMatcher(matcher=None, hooks=[pre_tool_use_hook(guard)])]} if guard else None,
         # boolean CLI flags (value None); only flags the installed CLI was seen to support
         extra_args={flag.lstrip("-"): None for flag in extra_flags},

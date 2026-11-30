@@ -61,6 +61,11 @@ class Caller:
     groups: frozenset[str]                   # tool groups the operator enabled
     group_permissions: dict[str, str]        # group → permission needed to use that group
     plugin_loaded: Callable[[str], bool]     # is the plugin behind a tool there at all?
+    # Asked before a write tool really changes something (dry_run is not true), with the
+    # arguments exactly as the client sent them: a reason to refuse, or None to go ahead.
+    # None = no confirmation step (API-key callers answer for themselves).
+    confirm: Optional[Callable[[Tool, dict[str, Any]], Awaitable[Optional[str]]]] = None
+    via: str = ""                            # how the caller came in, for the audit line
 
 
 Audit = Callable[[Caller, Tool, dict[str, Any], str], None]
@@ -174,6 +179,11 @@ class McpServer:
             args = validate_arguments(tool.input_schema(), params.get("arguments"))
         except ArgumentError as exc:
             return self._failed(caller, tool, {}, "invalid_arguments", f"Invalid arguments for '{tool.name}': {exc}.")
+        if caller.confirm is not None and not tool.read_only and args.get("dry_run", True) is not True:
+            raw = params.get("arguments")
+            reason = await caller.confirm(tool, raw if isinstance(raw, dict) else {})
+            if reason:
+                return self._failed(caller, tool, args, "unconfirmed", f"Tool '{tool.name}' was not run: {reason}")
         try:
             result = await tool.run(args, api)
         except ToolError as exc:

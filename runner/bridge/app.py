@@ -25,7 +25,7 @@ from pydantic import BaseModel, Field
 
 from . import __version__
 from .auth import AuthFlowError, AuthFlowManager, AuthFlowNotFound, AuthFlowNotReady, AuthFlowPending
-from .claude_provider import PERMISSION_MODES, Provider, SessionSpec
+from .claude_provider import PERMISSION_MODES, McpLink, Provider, SessionSpec
 from .config import Settings, detect_auth
 from .hardening import is_local_peer, local_addresses
 from .policy import Policy, PolicyError
@@ -61,6 +61,29 @@ class PolicyIn(BaseModel):
     deny: list[PolicyRuleIn] = Field(default_factory=list)
 
 
+class McpLinkIn(BaseModel):
+    """The plugin's own Lyndrix MCP endpoint for this session (see ``McpLink``)."""
+
+    url: str = Field(min_length=8, max_length=2000, pattern=r"^https?://[^\s\"'$`\\]+$")
+    # Goes into an HTTP header through the CLI's ${…} expansion: token characters only.
+    token: str = Field(min_length=16, max_length=512, pattern=r"^[A-Za-z0-9._~-]+$")
+    expires_at: int = Field(default=0, ge=0)
+    write_tools: list[str] = Field(default_factory=list, max_length=200)
+
+    def to_link(self) -> McpLink:
+        return McpLink(url=self.url, token=self.token, expires_at=self.expires_at, write_tools=tuple(self.write_tools))
+
+
+class McpUpdateIn(BaseModel):
+    mcp: McpLinkIn | None = None
+    append_system_prompt: str | None = None
+
+
+class McpGrantIn(BaseModel):
+    tool: str = Field(min_length=1, max_length=200)
+    arguments: dict[str, Any] = Field(default_factory=dict)
+
+
 class CreateSessionIn(BaseModel):
     # Optional: the caller's own id (the plugin stores sessions in its DB and
     # recreates them here after a bridge restart under the same id).
@@ -75,6 +98,7 @@ class CreateSessionIn(BaseModel):
     resume: str | None = None
     max_turns: int | None = Field(default=None, ge=1, le=1000)
     policy: PolicyIn | None = None
+    mcp: McpLinkIn | None = None
 
 
 class MessageIn(BaseModel):
@@ -252,6 +276,7 @@ def create_app(
             "auth": kind,
             "auth_flow_pending": auth_flows.pending is not None,
             "lyndrix_api": bool(settings.agent_env.get("LYNDRIX_API_URL") and settings.agent_env.get("LYNDRIX_API_KEY")),
+            "features": ["session_mcp"],
             "workspace": settings.workspace,
             "sessions": len(manager),
             "warnings": warnings,
@@ -311,6 +336,7 @@ def create_app(
             append_system_prompt=append,
             resume=body.resume,
             max_turns=body.max_turns,
+            mcp=body.mcp.to_link() if body.mcp else None,
         )
         session = manager.create(spec, policy, session_id=body.session_id)
         return {"session_id": session.session_id, "created_at": session.created_at}
@@ -361,6 +387,20 @@ def create_app(
         session = manager.get(session_id)
         await manager.set_permission_mode(session, body.permission_mode)
         return {"session_id": session.session_id, "permission_mode": body.permission_mode}
+
+    @app.put("/sessions/{session_id}/mcp", dependencies=guarded)
+    async def set_mcp(session_id: str, body: McpUpdateIn) -> dict[str, Any]:
+        """Replace (or with ``mcp: null`` remove) the session's Lyndrix MCP link; 409 while a turn runs."""
+        session = manager.get(session_id)
+        await manager.set_mcp(session, body.mcp.to_link() if body.mcp else None, body.append_system_prompt)
+        return {"session_id": session.session_id, "mcp": session.to_dict()["mcp"]}
+
+    @app.post("/sessions/{session_id}/mcp/grants/consume", dependencies=guarded)
+    async def consume_mcp_grant(session_id: str, body: McpGrantIn) -> dict[str, Any]:
+        """Did the user approve exactly this Lyndrix MCP write call in the chat? One use."""
+        session = manager.get(session_id)
+        return {"granted": manager.consume_mcp_grant(session, body.tool, body.arguments),
+                "turn_active": manager.turn_active(session)}
 
     @app.post("/sessions/{session_id}/interrupt", status_code=202, dependencies=guarded)
     async def interrupt(session_id: str) -> dict[str, Any]:

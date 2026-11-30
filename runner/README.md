@@ -92,7 +92,7 @@ requests from inside the container (`/livez` is for manual checks; the image has
 | Route | Purpose |
 |---|---|
 | `GET /livez` | `{status: ok}` — liveness only, no token, the only route answered locally (manual checks) |
-| `GET /health` | `{status: ok\|degraded, claude_version, sdk_version, bridge_version, provider, auth: oauth\|api_key\|none, auth_flow_pending, lyndrix_api, workspace, sessions, warnings[]}` |
+| `GET /health` | `{status: ok\|degraded, claude_version, sdk_version, bridge_version, provider, auth: oauth\|api_key\|none, auth_flow_pending, lyndrix_api, features[], workspace, sessions, warnings[]}` |
 | `POST /auth/start` | Starts `claude setup-token` → `{auth_id, url, expires_in, expires_at}`; 409 while one is pending; 502 if the CLI prints no URL |
 | `POST /auth/submit` `{auth_id, code}` | `{ok: true, token}` **once** (never logged) or `{ok: false, error}`; either way the flow ends |
 | `GET /auth/status` | `{pending, auth_id?, started_at?, expires_at?, url?, authenticated}` |
@@ -104,6 +104,8 @@ requests from inside the container (`/livez` is for manual checks; the image has
 | `GET /sessions/{id}/events?after=<seq>` | SSE; replays stored events with `seq > after`, then live; `: keep-alive` every 15 s |
 | `POST /sessions/{id}/approvals/{approval_id}` `{decision: allow\|deny\|allow_always, updated_input?, message?}` | Resolves a `permission_request`; 404 unknown/expired |
 | `POST /sessions/{id}/interrupt` | `202`; 409 when no turn is running |
+| `PUT /sessions/{id}/mcp` `{mcp: {...} \| null, append_system_prompt?}` | Replaces (or removes) the session's Lyndrix MCP link and, with it, the instructions; the CLI of that session is restarted with the next turn (`resume`). `409 TurnInProgress` while a turn runs |
+| `POST /sessions/{id}/mcp/grants/consume` `{tool, arguments}` | `{granted, turn_active}` — did the user approve exactly this Lyndrix MCP write call in the chat? One use, 120 s, only while the turn runs |
 | `DELETE /sessions/{id}` | Closes the Claude Code process; status `closed`; the SSE stream ends |
 
 ### `POST /sessions` body
@@ -124,9 +126,34 @@ requests from inside the container (`/livez` is for manual checks; the image has
     "allow": [{"tool": "Bash", "match": "^git (status|diff|log)"}],
     "ask":   [{"tool": "*"}],
     "deny":  [{"tool": "Bash", "match": "rm -rf|sudo"}]
+  },
+  "mcp": {
+    "url": "http://<core>:8081/api/plugins/lyndrix.plugin.ai_assistant/mcp/session",
+    "token": "lxmcp_… (session token, never shown again)",
+    "expires_at": 1900000000,
+    "write_tools": ["iac_deploy_service", "iac_rollout", "lyndrix_plugin_upgrade"]
   }
 }
 ```
+
+### The Lyndrix MCP link (`mcp`, optional)
+
+Without `mcp` the CLI starts with `--strict-mcp-config` and no `--mcp-config`: no MCP server at all. With it the
+CLI gets exactly one server, `lyndrix` (tools `mcp__lyndrix__<tool>`), and `--strict-mcp-config` stays — nothing
+from `~/.claude.json` or the workspace is ever loaded.
+
+- The token is handed to that one CLI process as the environment variable `LYNDRIX_MCP_SESSION_TOKEN`; the
+  `--mcp-config` JSON only contains `"Authorization": "Bearer ${LYNDRIX_MCP_SESSION_TOKEN}"`, which the CLI expands
+  (verified with Claude Code 2.1.332). The token is therefore in no argv, no file, no log line and no session
+  summary (`mcp` in a summary is `{enabled, url, expires_at}`). The variable name is a built-in deny rule for Bash.
+- Approvals for `mcp__lyndrix__*` calls:
+  - a tool not in `write_tools` (read tool) runs without asking unless an ask/deny rule matches;
+  - a write tool as a dry run (`dry_run` absent, `null` or `true`) follows the session's normal flow;
+  - a write tool with any other `dry_run` **always** asks a human — in `auto` and `bypassPermissions` too, whatever
+    allow rules exist, and `allow_always` counts as a single `allow`. Only a deny rule comes first. The PreToolUse
+    hook forces the question where the CLI would not ask.
+- Only such a human approval creates a *grant* (tool + exact input, 120 s, one use). The plugin redeems it through
+  `…/mcp/grants/consume` before it executes the write; a call nobody approved finds none.
 
 `allowed_tools` is Claude Code's own pre-approval list (those calls never reach the bridge).
 `policy` is evaluated by the bridge inside `can_use_tool`: **deny → allow → ask**; `match` is a regex
@@ -143,7 +170,8 @@ effective policy.
 {"session_id": "…", "user": "marvin", "title": null, "cwd": "/workspace", "created_at": "…",
  "last_activity": "…", "claude_session_id": "…", "status": "idle | running | waiting_approval | closed",
  "turns": 2, "total_cost_usd": 0.0312, "permission_mode": "default", "model": null,
- "allowed_tools": [], "policy": {...}, "pending_approvals": [], "last_seq": 42}
+ "allowed_tools": [], "policy": {...}, "pending_approvals": [], "last_seq": 42,
+ "mcp": {"enabled": false}}
 ```
 
 ### Events

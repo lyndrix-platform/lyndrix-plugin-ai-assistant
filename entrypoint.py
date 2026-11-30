@@ -13,6 +13,7 @@ import time
 
 from core.api import ModuleManifest, PluginHealthStatus, db_instance
 
+from .app.api.mcp import build_mcp_session_router
 from .app.api.router import build_router
 from .app.logic.service import ai_service
 from .app.logic.socket_client import SocketBusClient
@@ -164,6 +165,9 @@ manifest = ModuleManifest(
         {"key": "mcp_tool_groups", "label": "MCP tool groups", "kind": "select", "options": ["read", "read,write"],
          "default": "read", "category": "MCP server",
          "description": "read = status, plugins, IaC jobs and logs, monitoring, Entity Registry, ITSM. read,write adds service deploy, rollout and plugin upgrade for callers with the permission mcp_write (role 'AI Assistant MCP Operator'); every write tool defaults to a dry run."},
+        {"key": "runner_use_lyndrix_mcp", "label": "Assistant uses the MCP server", "kind": "bool", "default": "false",
+         "category": "MCP server",
+         "description": "Link the assistant's own Claude Code (the chat) to this MCP server. Needs 'MCP server' switched on. The assistant then prefers the MCP tools over REST calls, and they act with the permissions of the user who is chatting — not of the bot account. Read tools need the right 'chat'; write tools need the tool group 'write', the right mcp_write and an approval in the chat for every call that is not a dry run. Off by default: all chat users share one runner container, so with the link a chat user can reach what another user's running session may read. Applies to a session with its next message."},
         {"key": "prune_transcripts", "label": "Apply retention now", "kind": "action", "action": "/maintenance/prune",
          "method": "POST", "confirm": True, "danger": True, "category": "Guardrails"},
         {"key": "sync_workspace", "label": "Sync workspace & instructions", "kind": "action",
@@ -188,6 +192,10 @@ def setup(ctx):
     ctx.log.info("KI-Assistent: starting setup...")
     ai_service.bind(ctx, SocketBusClient(ctx))
     ctx.register_routes(build_router())
+    # The assistant's own agent reaches the MCP server with a session token, not an API
+    # key: this one router is mounted without the core's key gate and authenticates the
+    # token itself (404 unless mcp_enabled and runner_use_lyndrix_mcp are both on).
+    ctx.register_routes(build_mcp_session_router(), public=True)
 
     async def _bootstrap():
         await ai_service.bootstrap()

@@ -123,9 +123,10 @@ the Claude credential and the values of the Vault spaces. It follows that:
 - **All chat users must trust each other.** Under the same uid a tool execution can interfere with
   running sessions of other users: write control and user messages via `/proc/<pid>/fd/0` of the foreign CLI, and read all Claude histories
   under `~/.claude/projects/`. The bridge itself (approvals, tokens) is protected against this.
-- A delegated identity (agent acts with the rights of the respective user) requires a core with scoped keys
-  with limited scope (≥ 1.12.0) and process isolation per user in the runner (own uid
-  and own `CLAUDE_CONFIG_DIR` per user). This is still open.
+- A delegated identity exists for the MCP tools only, and only as an opt-in: with `runner_use_lyndrix_mcp` the
+  assistant's MCP tools act with the rights of the user who is chatting (see "MCP server" below). Process isolation
+  per user in the runner (own uid and own `CLAUDE_CONFIG_DIR` per user) is still open — until then that link
+  rests on the same mutual trust between chat users as everything above.
 
 ## MCP server
 
@@ -137,6 +138,23 @@ Client"); the write tools (service deploy, rollout, plugin upgrade) additionally
 one of them defaults to `dry_run: true`. Each tool calls an existing API route with the caller's own
 key, so the route's permissions always apply. Tools, authorization order, protocol details and
 client setup: [docs/mcp.md](docs/mcp.md).
+
+**The assistant's own chat on the MCP server** (`runner_use_lyndrix_mcp`, default off, needs `mcp_enabled`):
+the Claude Code process of a chat session gets exactly this one MCP server (`--mcp-config`, with
+`--strict-mcp-config` unchanged) and prefers its tools over REST calls; the generated system prompt says so
+only while the link is on. The tools then act with the rights of the **chatting user**, not of the bot account
+`ai-assistant`:
+
+- Each chat session gets its own short-lived session token (2 h, renewed with the next message). It is valid
+  only at `POST …/mcp/session`, only for that session and only while one of its turns is running. No API key of
+  the user ever reaches the runner.
+- Read tools need the right `chat`. Write tools additionally need the tool group `write`, the right `mcp_write`
+  and — for every call that is not a dry run — an approval card in the chat, in every approval mode. The server
+  executes such a call only when the runner bridge has that approval on record.
+- Runner image 0.3.0 is required (the bridge passes the link to the CLI and records the approvals).
+
+Why it is off by default, and what a token is worth inside the shared runner container:
+[docs/mcp.md](docs/mcp.md) → *The assistant's own agent*.
 
 ## Upgrade to 0.4.x
 
