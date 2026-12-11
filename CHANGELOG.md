@@ -2,6 +2,12 @@
 
 All notable changes to this plugin are documented here.
 
+## [0.5.1] - 2026-12-11
+
+### Changed
+- The plugin and its navigation entries are now called **Assistent** (before: "KI-Assistent"). No functional or
+  runner change — runner image stays 0.2.0.
+
 ## [0.5.0] - 2026-11-29
 New feature, off by default. No runner change — runner image stays 0.2.0.
 

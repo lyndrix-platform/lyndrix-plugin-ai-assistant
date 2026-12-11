@@ -8,7 +8,7 @@ import PluginApp from './PluginApp'
   // page is reached through the gear on the Plugins page (settings_ui_route)
   // and the header of the chat. The floating panel "chat" reuses PluginApp.
   pluginRoutes: [
-    { path: '/ai/chat', label: 'KI-Assistent', icon: 'smart_toy', sidebar_visible: true },
-    { path: '/ai/settings', label: 'KI-Assistent – Einstellungen', icon: 'settings', sidebar_visible: false },
+    { path: '/ai/chat', label: 'Assistent', icon: 'smart_toy', sidebar_visible: true },
+    { path: '/ai/settings', label: 'Assistent – Einstellungen', icon: 'settings', sidebar_visible: false },
   ],
 }
