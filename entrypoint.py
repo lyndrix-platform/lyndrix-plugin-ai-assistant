@@ -21,8 +21,8 @@ PLUGIN_ID = "lyndrix.plugin.ai_assistant"
 
 manifest = ModuleManifest(
     id=PLUGIN_ID,
-    name="KI-Assistent",
-    version="0.5.0",
+    name="Assistent",
+    version="0.5.1",
     description="Claude Code als Assistent in Lyndrix: Chat, Werkzeug-Freigaben, Plugin-Wissen.",
     author="Lyndrix",
     icon="smart_toy",
@@ -34,8 +34,8 @@ manifest = ModuleManifest(
     react_ui=True,
     i18n_namespace="ai_assistant",
     react_routes=[
-        {"path": "/ai/chat", "label": "KI-Assistent", "icon": "smart_toy", "sidebar_visible": True},
-        {"path": "/ai/settings", "label": "KI-Assistent – Einstellungen", "icon": "settings", "sidebar_visible": False},
+        {"path": "/ai/chat", "label": "Assistent", "icon": "smart_toy", "sidebar_visible": True},
+        {"path": "/ai/settings", "label": "Assistent – Einstellungen", "icon": "settings", "sidebar_visible": False},
     ],
     settings_ui_route="/ai/settings",
     # Core API 1.11: floating, per-user pinnable window hosting the chat.
